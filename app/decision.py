@@ -4,7 +4,7 @@ from app.gemini_service import VisionResult
 from app.preprocessing import ImageQuality
 from app.schemas import Decision, Detection, RiskLevel
 
-PROHIBITED_ITEMS = frozenset({"knife", "scissors", "firearm", "explosive"})
+PROHIBITED_ITEMS = frozenset({"knife", "scissors", "firearm", "explosive", "lighter"})
 OPAQUE_CONTAINERS = frozenset({
     "bag", "backpack", "box", "closed bag", "closed box", "closed container",
     "container", "handbag", "opaque container", "sealed bag", "sealed box", "suitcase",

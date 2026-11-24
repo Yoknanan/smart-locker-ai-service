@@ -1,5 +1,5 @@
 from io import BytesIO
-from uuid import UUID
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,35 +31,35 @@ def submit(client, payload, media_type="image/jpeg", headers=HEADERS, **kwargs):
 def test_health_and_docs(client):
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get("/docs").status_code == 200
-    operation = client.get("/openapi.json").json()["paths"][PATH]["post"]
+    openapi = client.get("/openapi.json").json()
+    operation = openapi["paths"][PATH]["post"]
     assert operation["security"] == [{"APIKeyHeader": []}]
     assert "multipart/form-data" in operation["requestBody"]["content"]
+    upload = openapi["components"]["schemas"]["InspectionUpload"]
+    assert upload["required"] == ["image"]
+    assert upload["additionalProperties"] is False
+    assert upload["properties"]["image"]["format"] == "binary"
 
 
 @pytest.mark.parametrize(("fmt", "media_type"), [("JPEG", "image/jpeg"), ("PNG", "image/png")])
 def test_mock_contract(client, fmt, media_type):
-    response = submit(client, image_bytes(fmt), media_type, data={"request_id": "INS-001"})
+    response = submit(client, image_bytes(fmt), media_type)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {
-        "request_id", "status", "decision", "risk_level", "detected_items",
-        "yolo_objects", "reason", "metrics", "alert",
-    }
-    assert body["request_id"] == "INS-001"
-    assert body["status"] == "completed"
-    assert body["decision"] == "UNCERTAIN"
-    assert body["risk_level"] == "unknown"
-    assert body["alert"] is False
-    assert body["detected_items"] == body["yolo_objects"] == []
+    assert set(body) == {"item_name", "detections", "risk_level", "decision", "reason", "processing_time_ms"}
+    assert body["item_name"] == "Unknown item"
+    assert body["decision"] == "uncertain"
+    assert body["risk_level"] == "medium"
+    assert body["detections"] == []
     assert "mock" in body["reason"].lower()
-    assert set(body["metrics"]) == {"preprocessing_ms", "yolo_ms", "gemini_ms", "total_ms"}
-    assert all(value >= 0 for value in body["metrics"].values())
+    assert isinstance(body["processing_time_ms"], int)
+    assert body["processing_time_ms"] >= 0
 
 
-def test_generates_request_id(client):
-    response = submit(client, image_bytes("JPEG"))
-    assert response.status_code == 200
-    assert UUID(response.json()["request_id"]).version == 4
+def test_rejects_extra_form_field(client):
+    response = submit(client, image_bytes("JPEG"), data={"request_id": "legacy-id"})
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], str)
 
 
 @pytest.mark.parametrize("headers", [{}, {"x-api-key": "wrong"}])
@@ -70,8 +70,8 @@ def test_requires_correct_key(client, headers):
 @pytest.mark.parametrize(
     ("data", "mime", "status"),
     [
-        (b"\xff\xd8\xffcorrupt", "image/jpeg", 400),
-        (image_bytes("JPEG")[:-10], "image/jpeg", 400),
+        (b"\xff\xd8\xffcorrupt", "image/jpeg", 422),
+        (image_bytes("JPEG")[:-10], "image/jpeg", 422),
         (image_bytes("GIF"), "image/jpeg", 415),
         (image_bytes("PNG"), "image/jpeg", 415),
         (image_bytes("JPEG"), "text/plain", 415),
@@ -79,7 +79,9 @@ def test_requires_correct_key(client, headers):
     ],
 )
 def test_invalid_images(client, data, mime, status):
-    assert submit(client, data, mime).status_code == status
+    response = submit(client, data, mime)
+    assert response.status_code == status
+    assert isinstance(response.json()["detail"], str)
 
 
 def test_missing_image(client):
@@ -95,3 +97,12 @@ def test_accepts_exact_image_size_limit(client):
 def test_unconfigured_service_key_fails_closed():
     with TestClient(create_app(Settings(api_key=""))) as client:
         assert submit(client, image_bytes("JPEG")).status_code == 401
+
+
+def test_unexpected_inspection_error_returns_string_detail():
+    pipeline = Mock()
+    pipeline.inspect.side_effect = RuntimeError("private dependency error")
+    with TestClient(create_app(Settings(api_key=HEADERS["x-api-key"], mode="real"), pipeline)) as client:
+        response = submit(client, image_bytes("JPEG"))
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal inspection error"}

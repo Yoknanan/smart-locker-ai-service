@@ -32,10 +32,7 @@ def summarize(rows):
         "false_allows": matrix["REJECT"]["ALLOW"] + matrix["UNCERTAIN"]["ALLOW"],
         "confusion_matrix": matrix,
         "mean_request_ms": mean(row["request_ms"] for row in rows) if rows else None,
-        **{
-            f"mean_{metric}": mean(row[metric] for row in valid) if valid else None
-            for metric in ("preprocessing_ms", "yolo_ms", "gemini_ms", "total_ms")
-        },
+        "mean_processing_time_ms": mean(row["processing_time_ms"] for row in valid) if valid else None,
     }
 
 
@@ -59,18 +56,18 @@ def main():
         parser.error("Provide at least one image and valid ground-truth decisions")
 
     rows = []
-    for index, example in enumerate(examples, start=1):
+    for example in examples:
         image = args.labels.parent / example["path"]
         started = perf_counter()
-        result = request_inspection(args.url, key, image, f"eval-{index}")
+        result = request_inspection(args.url, key, image)
         request_ms = (perf_counter() - started) * 1000
-        prediction = result.decision.value if result else "ERROR"
+        prediction = result.decision.upper() if result else "ERROR"
         rows.append({
             **example,
             "decision": prediction,
             "correct": prediction == example["ground_truth"],
             "request_ms": request_ms,
-            **(result.metrics.model_dump() if result else {}),
+            "processing_time_ms": result.processing_time_ms if result else None,
             "result_reason": result.reason if result else "Request failed or response invalid",
         })
     fields = list(dict.fromkeys(field for row in rows for field in row))

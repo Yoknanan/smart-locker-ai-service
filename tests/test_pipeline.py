@@ -10,7 +10,7 @@ from app.config import Settings
 from app.gemini_service import VisionResult
 from app.main import create_app
 from app.pipeline import Pipeline
-from app.schemas import Decision
+from app.schemas import Decision, Detection
 
 
 def png(image):
@@ -56,33 +56,35 @@ def test_dependency_failure_is_closed(pipeline, service, sharp, caplog):
 
 
 def test_real_and_mock_contract_match(pipeline, sharp):
+    pipeline.yolo.detect.return_value = [
+        Detection(class_name="Book", confidence=0.9, bbox=(0, 0, 40, 40)),
+    ]
     headers = {"x-api-key": "key"}
     files = {"image": ("book.png", sharp, "image/png")}
-    data = {"request_id": "trace-1"}
     with TestClient(create_app(Settings(api_key="key", mode="real"), pipeline)) as real:
-        response = real.post("/api/v1/inspect", headers=headers, files=files, data=data)
+        response = real.post("/api/v1/inspect", headers=headers, files=files)
     with TestClient(create_app(Settings(api_key="key"))) as mock:
-        comparison = mock.post("/api/v1/inspect", headers=headers, files=files, data=data)
+        comparison = mock.post("/api/v1/inspect", headers=headers, files=files)
     assert response.status_code == comparison.status_code == 200
     body = response.json()
     assert body.keys() == comparison.json().keys()
-    assert body["metrics"].keys() == comparison.json()["metrics"].keys()
-    assert body["decision"] == "ALLOW"
-    assert body["alert"] is False
-    assert body["request_id"] == "trace-1"
+    assert body["decision"] == "allow"
+    assert body["item_name"] == "book"
+    assert body["detections"] == [{"class": "book", "confidence": 0.9}]
     assert pipeline.gemini.analyze.call_args.args[0].startswith(b"\xff\xd8")
 
 
 @pytest.mark.parametrize(
-    ("item", "decision", "expected_decision", "expected_alert"),
+    ("item", "decision", "expected_decision"),
     [
-        ("knife", "REJECT", "REJECT", True),
-        ("banana", "ALLOW", "ALLOW", False),
-        ("banana", "REJECT", "UNCERTAIN", False),
-        ("closed bag", "UNCERTAIN", "UNCERTAIN", False),
+        ("knife", "REJECT", "reject"),
+        ("lighter", "REJECT", "reject"),
+        ("banana", "ALLOW", "allow"),
+        ("banana", "REJECT", "uncertain"),
+        ("closed bag", "UNCERTAIN", "uncertain"),
     ],
 )
-def test_hazard_alert_on_wire(pipeline, sharp, item, decision, expected_decision, expected_alert):
+def test_policy_decision_on_wire(pipeline, sharp, item, decision, expected_decision):
     pipeline.gemini.analyze.return_value = VisionResult(
         detected_items=[item], decision=decision,
         risk_level="low" if decision == "ALLOW" else "high", reason="Test evidence",
@@ -95,7 +97,7 @@ def test_hazard_alert_on_wire(pipeline, sharp, item, decision, expected_decision
         )
     assert result.status_code == 200
     assert result.json()["decision"] == expected_decision
-    assert result.json()["alert"] is expected_alert
+    assert result.json()["item_name"] == item
 
 
 def test_busy_pipeline_is_closed(pipeline, sharp):

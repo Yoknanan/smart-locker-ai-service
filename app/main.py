@@ -1,19 +1,30 @@
+import logging
 from hmac import compare_digest
 from io import BytesIO
 from time import perf_counter
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, Security, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
 from app.pipeline import Pipeline, mock_inspection
-from app.schemas import InspectionResponse
+from app.schemas import Error, Health, InspectionResult
 
 FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG"}
 api_key_header = APIKeyHeader(name="x-api-key", auto_error=False)
+logger = logging.getLogger(__name__)
+
+
+class InspectionUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    image: UploadFile = Field(description="JPEG or PNG image", json_schema_extra={"format": "binary"})
 
 
 def validate_image(data: bytes, media_type: str | None) -> None:
@@ -25,7 +36,7 @@ def validate_image(data: bytes, media_type: str | None) -> None:
                 raise HTTPException(415, "Image format does not match its content type")
             decoded.load()
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
-        raise HTTPException(400, "Invalid or corrupt image") from None
+        raise HTTPException(422, "Invalid or corrupt image") from None
 
 
 def create_app(settings: Settings | None = None, pipeline: Pipeline | None = None) -> FastAPI:
@@ -38,7 +49,11 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         pipeline = Pipeline(settings)
     if settings.max_image_bytes < 1:
         raise ValueError("MAX_IMAGE_BYTES must be positive")
-    app = FastAPI(title="Smart Locker AI Service", version="1.0")
+    app = FastAPI(title="SmartLocker AI Inspection API", version="1.0.0")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _error: RequestValidationError):
+        return JSONResponse(status_code=422, content={"detail": "Expected one multipart image field"})
 
     def authenticate(key: Annotated[str | None, Security(api_key_header)]) -> None:
         if not settings.api_key or not key or not compare_digest(
@@ -46,34 +61,43 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         ):
             raise HTTPException(401, "Missing or invalid API key")
 
-    @app.get("/health")
+    @app.get("/health", response_model=Health, operation_id="health", summary="Liveness probe")
     def health():
         return {"status": "ok"}
 
     @app.post(
         "/api/v1/inspect",
-        response_model=InspectionResponse,
+        response_model=InspectionResult,
+        operation_id="inspect",
+        summary="Inspect one item photo",
         dependencies=[Depends(authenticate)],
         responses={
-            400: {"description": "Invalid or corrupt image"},
-            401: {"description": "Missing or invalid API key"},
-            413: {"description": "Image exceeds size limit"},
-            415: {"description": "Unsupported image format"},
+            401: {"model": Error, "description": "Missing or invalid API key"},
+            413: {"model": Error, "description": "Image exceeds size limit"},
+            415: {"model": Error, "description": "Unsupported image format"},
+            422: {"model": Error, "description": "Invalid multipart request or corrupt image"},
+            500: {"model": Error, "description": "Internal inspection error"},
         },
     )
     def inspect(
-        image: Annotated[UploadFile, File()],
-        request_id: Annotated[str | None, Form()] = None,
+        upload: Annotated[InspectionUpload, Form(media_type="multipart/form-data")],
     ):
         started = perf_counter()
+        image = upload.image
         data = image.file.read(settings.max_image_bytes + 1)
         if len(data) > settings.max_image_bytes:
             raise HTTPException(413, "Image exceeds size limit")
         validate_image(data, image.content_type)
-        trace_id = request_id if request_id is not None else str(uuid4())
-        if settings.mode == "real":
-            return pipeline.inspect(data, trace_id, started)
-        return mock_inspection(trace_id, started)
+        trace_id = str(uuid4())
+        try:
+            result = (
+                pipeline.inspect(data, trace_id, started)
+                if pipeline is not None else mock_inspection(trace_id, started)
+            )
+            return InspectionResult.from_inspection(result)
+        except Exception as error:
+            logger.error("Inspection failed request_id=%s error_type=%s", trace_id, type(error).__name__)
+            raise HTTPException(500, "Internal inspection error") from None
 
     return app
 

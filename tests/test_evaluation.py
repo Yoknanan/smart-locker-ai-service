@@ -8,7 +8,7 @@ def test_summary_counts_failures_and_false_allows():
         dict(ground_truth="UNCERTAIN", decision="ALLOW", correct=False),
     ]
     for row in rows:
-        row.update(request_ms=5, preprocessing_ms=1, total_ms=4, gemini_ms=2, yolo_ms=1)
+        row.update(request_ms=5, processing_time_ms=4)
     summary = summarize(rows)
     assert summary["accuracy"] == 1 / 3
     assert summary["reject_precision"] == 1

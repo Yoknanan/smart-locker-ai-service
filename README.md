@@ -23,7 +23,7 @@ cp -n .env.example .env
 | `GEMINI_MODEL` | ไม่ถูกเรียกใช้ | ตั้งเป็น `gemini-3.5-flash-lite` ซึ่งเคยทดสอบกับภาพตัวอย่างสำเร็จ |
 | `YOLO_MODEL` | ไม่ถูกเรียกใช้ | `yolo26n.pt` หรือ path ไปยัง weights ที่เตรียมไว้ |
 
-เริ่มด้วย Mock เพื่อเช็กการเชื่อมต่อ โหมดนี้ตอบ `UNCERTAIN` และ `alert: false` ทุกครั้งที่รับภาพได้ ในโหมดจริง YOLO จะโหลด weights เมื่อมีคำขอที่ผ่านเกณฑ์ภาพ หากใช้ชื่อ weights เริ่มต้นและยังไม่มีไฟล์ Ultralytics จะพยายามดาวน์โหลด โหมดจริงส่งภาพไปยัง Gemini
+เริ่มด้วย Mock เพื่อเช็กการเชื่อมต่อ โหมดนี้ตอบ `uncertain` ทุกครั้งที่รับภาพได้ ในโหมดจริง YOLO จะโหลด weights เมื่อมีคำขอที่ผ่านเกณฑ์ภาพ หากใช้ชื่อ weights เริ่มต้นและยังไม่มีไฟล์ Ultralytics จะพยายามดาวน์โหลด โหมดจริงส่งภาพไปยัง Gemini
 
 ```bash
 uvicorn app.main:app --host 127.0.0.1 --port 8001
@@ -35,68 +35,54 @@ uvicorn app.main:app --host 127.0.0.1 --port 8001
 
 | Method | Path | รายละเอียด |
 | --- | --- | --- |
-| GET | `/health` | ตอบ `{"status":"ok"}` เมื่อโปรเซสทำงาน ค่า health ไม่สะท้อนสถานะการเชื่อมต่อ Gemini |
-| POST | `/api/v1/inspect` | ใช้ header `x-api-key` และ `multipart/form-data` ฟิลด์ `image` รับ JPEG/PNG สูงสุด 10 MiB ส่วน `request_id` เป็นข้อความและส่งหรือเว้นได้ |
+| GET | `/health` | ตอบ `{"status":"ok"}` เมื่อโปรเซสทำงาน |
+| POST | `/api/v1/inspect` | ใช้ header `x-api-key` และ `multipart/form-data` ที่มีฟิลด์ `image` เพียงฟิลด์เดียว รับ JPEG/PNG สูงสุด 10 MiB |
 
-บริการส่ง `request_id` เดิมกลับมาหรือสร้างให้เมื่อไม่ได้ส่งมา ใส่คีย์ของบริการไว้ในตัวแปร `AI_SERVICE_API_KEY` ใน shell ก่อนเรียก `curl`
+ใส่คีย์บริการไว้ในตัวแปร `AI_SERVICE_API_KEY` ใน shell ก่อนเรียก `curl`
 
 ```bash
 curl -fsS --max-time 30 http://127.0.0.1:8001/api/v1/inspect \
   -H "x-api-key: ${AI_SERVICE_API_KEY:?Set the service key in this shell}" \
-  -F 'image=@sample_images/book.jpg;type=image/jpeg' \
-  -F 'request_id=INS-001'
+  -F 'image=@sample_images/book.jpg;type=image/jpeg'
 ```
 
-ตัวอย่าง response จาก Mock โดยเวลาที่แสดงเป็นค่าตัวอย่าง
+ตัวอย่างผลจากโหมดจริง โดยเวลาที่แสดงเป็นค่าตัวอย่าง
 
 ```json
 {
-  "request_id": "INS-001",
-  "status": "completed",
-  "decision": "UNCERTAIN",
-  "risk_level": "unknown",
-  "alert": false,
-  "detected_items": [],
-  "yolo_objects": [],
-  "reason": "Mock mode: AI inspection was not performed",
-  "metrics": {
-    "preprocessing_ms": 0,
-    "yolo_ms": 0,
-    "gemini_ms": 0,
-    "total_ms": 4.2
-  }
+  "item_name": "book",
+  "detections": [{"class": "book", "confidence": 0.9}],
+  "risk_level": "low",
+  "decision": "allow",
+  "reason": "Gemini assessed the visible items as low risk",
+  "processing_time_ms": 1850
 }
 ```
 
-`detected_items` คือรายการที่ Gemini ระบุจากภาพ ส่วน `yolo_objects` มีหนึ่งรายการต่อวัตถุที่ YOLO ตรวจพบ แต่ละรายการมี `class_name`, `confidence` และ `bbox` เป็นพิกัด `[x1, y1, x2, y2]` บนภาพหลังย่อ ผล `decision` ครอบคลุมทั้งภาพและ `reason` อธิบายเหตุผลสุดท้ายจากบริการ เวลาทุกค่าใน `metrics` มีหน่วยเป็นมิลลิวินาที
+`item_name` สรุปชื่อของที่พบ `detections` รายงานชื่อและความมั่นใจจาก YOLO สูงสุด 50 รายการ และ `processing_time_ms` คือเวลาประมวลผลรวมเป็นมิลลิวินาที ค่า `decision` เป็นผลรวมทั้งภาพและใช้ตัวพิมพ์เล็ก ค่า `risk_level` เป็น `low`, `medium` หรือ `high` หากระบบประเมินความเสี่ยงไม่ได้ จะส่ง `uncertain` กับ `medium` ตามรูปแบบ Gateway
 
 | HTTP status | ความหมาย |
 | --- | --- |
-| `200` | บริการส่งผลตรวจกลับมา ให้ดู `decision` ก่อนดำเนินการ |
-| `400` | ไฟล์ภาพเสียหรืออ่านไม่ได้ |
+| `200` | บริการส่งผลตรวจกลับมา ให้ตรวจ `decision` ก่อนดำเนินการ |
 | `401` | ขาดคีย์หรือคีย์ไม่ตรง |
 | `413` | ไฟล์ใหญ่เกินขีดจำกัด |
 | `415` | ชนิดไฟล์ไม่รองรับหรือไม่ตรงกับข้อมูลภาพ |
-| `422` | ฟิลด์ที่ส่งมาไม่ตรงกับ API |
+| `422` | ภาพเสียหรือ multipart ไม่ตรงตามสัญญา |
+| `500` | ข้อผิดพลาดภายในที่จัดการไม่ได้ |
 
-ดู [ตัวอย่าง Python client](examples/backend_client.py) และ [OpenAPI schema](http://127.0.0.1:8001/openapi.json) สำหรับรายละเอียดการเชื่อมต่อ ตั้ง timeout ฝั่ง Backend ที่ 30 วินาทีตามตัวอย่าง
+ข้อผิดพลาด HTTP ส่ง JSON รูปแบบ `{"detail":"ข้อความ"}` ถ้าโมเดลขัดข้องระหว่างการตรวจ บริการอาจส่ง `200` พร้อม `decision: "uncertain"` ดู [ตัวอย่าง Python client](examples/backend_client.py) และ [OpenAPI schema](http://127.0.0.1:8001/openapi.json) สำหรับการเชื่อมต่อ โดยตัวอย่างใช้ timeout 30 วินาที
 
 ## การตรวจภาพและแจ้งเตือน
 
-1. **OpenCV** ย่อภาพให้ด้านยาวไม่เกิน 1280 px แล้วตรวจความสว่างกับความเบลอ
-2. **YOLO** ตรวจจับวัตถุในภาพเดียวได้หลายชิ้น
-3. **Gemini** รับภาพและผล YOLO เป็นข้อมูลประกอบ แล้วเสนอผลตาม [policy prompt](app/gemini_service.py) ผู้ใช้ส่งเฉพาะรูปผ่าน API
-4. **[Decision Engine](app/decision.py)** ตรวจผล Gemini กับหลักฐานที่มีแล้วส่งคำตัดสินและ `alert` ให้ Backend
+OpenCV ตรวจความสว่างและความเบลอ YOLO ตรวจจับวัตถุ แล้ว Gemini ใช้ภาพกับผล YOLO ประเมินตาม [policy prompt](app/gemini_service.py) จากนั้น [Decision Engine](app/decision.py) ตรวจผลก่อนส่งให้ Gateway
 
-| ผล | เงื่อนไข | `alert` |
-| --- | --- | --- |
-| `ALLOW` | Gemini ระบุสิ่งของที่เห็นและประเมินความเสี่ยงต่ำ ผลไม่ขัดกับหลักฐานจาก YOLO | `false` |
-| `REJECT` | Gemini เสนอให้ปฏิเสธและระบุของต้องห้ามที่เห็นชัดตามนโยบายต้นแบบ | `true` |
-| `UNCERTAIN` | ภาพไม่ชัด ของถูกบัง ภาชนะปิด ผลโมเดลขัดกัน หรือวิเคราะห์ไม่สำเร็จ | `false` |
+- `allow` เมื่อ Gemini ประเมินว่าของที่มองเห็นมีความเสี่ยงต่ำและหลักฐานสอดคล้องกัน
+- `reject` เมื่อพบของต้องห้ามที่เห็นชัดตามนโยบาย เช่น ไฟแช็ก ให้ Gateway ใช้ผลนี้แจ้งเตือน
+- `uncertain` เมื่อภาพไม่ชัด ของถูกบัง ผลตรวจขัดกัน หรือวิเคราะห์ไม่สำเร็จ สามารถให้ผู้ใช้ถ่ายใหม่ได้
 
-นโยบายไม่มี allowlist ของที่ฝากได้ เช่น กล้วยอาจได้ `ALLOW` ถ้าภาพชัดและผลผ่านเงื่อนไข ของต้องห้ามต้นแบบยังอิง [กฎของโปรเจกต์](app/decision.py) ภาพจากกล้องบอกได้เฉพาะสิ่งที่มองเห็นในภาพ
+Gateway ต้องตรวจสิทธิ์ เซสชัน และสถานะตู้ก่อนอนุญาตให้ฝาก ส่งผลให้ตู้ยังปิดเมื่อได้ `reject`, `uncertain`, timeout หรือ response ผิดรูปแบบ
 
-Backend ใช้ `alert: true` แสดงแจ้งเตือนหรือบันทึกเหตุการณ์ ก่อนสั่งเปิดตู้ต้องได้ `ALLOW`, `alert: false` และตรวจว่าคำขอตรงกัน สิทธิ์ เซสชัน และสถานะตู้ยังถูกต้อง ถ้าได้ `UNCERTAIN`, `REJECT`, timeout หรือ response ผิดรูปแบบ ให้ตู้ยังปิดอยู่
+ผู้เรียก API รุ่นเดิมต้องเปลี่ยนมาส่งฟิลด์ `image` เพียงฟิลด์เดียว และอ่านผลจาก schema ใหม่ โดยใช้ `decision: "reject"` สำหรับแจ้งเตือนแทนฟิลด์ `alert`
 
 ## รัน Docker และเชื่อมต่อกับเพื่อน
 

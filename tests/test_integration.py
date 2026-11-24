@@ -24,33 +24,32 @@ def test_backend_client_against_mock(monkeypatch):
             return response
 
         monkeypatch.setattr(requests, "post", post)
-        result = request_inspection("http://testserver", "example", SAMPLE, "trace")
+        result = request_inspection("http://testserver", "example", SAMPLE)
         assert result is not None
-        assert result.request_id == "trace"
+        assert result.decision == "uncertain"
         assert not permits_unlock(result, session_and_state_valid=True)
-        assert request_inspection("http://testserver", "wrong", SAMPLE, "trace") is None
+        assert request_inspection("http://testserver", "wrong", SAMPLE) is None
 
 
 @pytest.mark.parametrize("body", [b"{}", b'{"request_id":"trace","decision":"ALLOW"}'])
 def test_invalid_service_response_blocks_unlock(monkeypatch, body):
     response = Mock(content=body)
     monkeypatch.setattr(requests, "post", Mock(return_value=response))
-    result = request_inspection("http://testserver", "example", SAMPLE, "trace")
+    result = request_inspection("http://testserver", "example", SAMPLE)
     assert result is None
     assert not permits_unlock(result, session_and_state_valid=True)
 
 
-def test_allow_still_requires_valid_session_and_matching_trace(monkeypatch):
-    from app.schemas import InspectionResponse, Metrics
+def test_allow_still_requires_valid_session(monkeypatch):
+    from app.schemas import InspectionResult
 
-    result = InspectionResponse(
-        request_id="trace", decision="ALLOW", risk_level="low", detected_items=["book"],
-        reason="Visible book", metrics=Metrics(),
+    result = InspectionResult(
+        item_name="book", detections=[], decision="allow", risk_level="low",
+        reason="Visible book", processing_time_ms=12,
     )
     response = Mock(content=result.model_dump_json().encode())
     monkeypatch.setattr(requests, "post", Mock(return_value=response))
-    assert request_inspection("http://testserver", "example", SAMPLE, "wrong") is None
-    confirmed = request_inspection("http://testserver", "example", SAMPLE, "trace")
+    confirmed = request_inspection("http://testserver", "example", SAMPLE)
     assert confirmed is not None
     assert not permits_unlock(confirmed, session_and_state_valid=False)
     assert permits_unlock(confirmed, session_and_state_valid=True)
@@ -66,13 +65,7 @@ def test_live_gemini():
     assert isinstance(service.analyze(SAMPLE.read_bytes(), []), VisionResult)
 
 
-def test_defaulted_response_fields_are_required_on_wire(monkeypatch):
-    from app.schemas import InspectionResponse, Metrics
-
-    incomplete = InspectionResponse(
-        request_id="trace", decision="ALLOW", risk_level="low",
-        reason="Visible book", metrics=Metrics(),
-    ).model_dump_json(exclude_unset=True)
-    response = Mock(content=incomplete.encode())
+def test_missing_processing_time_is_rejected(monkeypatch):
+    response = Mock(content=b'{"item_name":"book","detections":[],"decision":"allow","risk_level":"low","reason":"Visible book"}')
     monkeypatch.setattr(requests, "post", Mock(return_value=response))
-    assert request_inspection("http://testserver", "example", SAMPLE, "trace") is None
+    assert request_inspection("http://testserver", "example", SAMPLE) is None
